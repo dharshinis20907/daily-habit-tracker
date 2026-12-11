@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Daily Habit Tracker</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="container">
+    <!-- Header with today's date and motivational message -->
+    <header class="header">
+      <p id="today-date" class="date-label"></p>
+      <h1>Daily Habit Tracker</h1>
+      <p id="motivational-line" class="subtitle">Small daily wins build lasting momentum.</p>
+    </header>
+
+    <!-- Friendly error banner (hidden unless an API error occurs) -->
+    <div id="error-banner" class="error-banner hidden" role="alert">
+      <span id="error-message"></span>
+      <button id="dismiss-error" type="button" aria-label="Dismiss error">&times;</button>
+    </div>
+
+    <!-- Add new habit form -->
+    <section class="card add-section" aria-label="Add a new habit">
+      <form id="add-habit-form" class="add-form">
+        <input
+          id="habit-input"
+          type="text"
+          maxlength="60"
+          placeholder="Add a new habit (e.g., Drink 8 glasses of water)"
+          aria-label="New habit name"
+          required
+        />
+        <button id="add-habit-btn" type="submit">Add Habit</button>
+      </form>
+    </section>
+
+    <!-- Daily progress bar and 7-day CSS bar chart -->
+    <section class="card progress-section" aria-label="Daily progress and 7-day overview">
+      <div class="progress-header">
+        <span class="section-title">Today's Progress</span>
+        <span id="progress-text" class="progress-text">0 of 0 done today</span>
+      </div>
+      <div class="progress-track" aria-hidden="true">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+
+      <div class="week-overview">
+        <h2 class="week-title">Last 7 Days</h2>
+        <div id="week-bars" class="week-bars"></div>
+      </div>
+    </section>
+
+    <!-- Habit list and empty state -->
+    <section class="card habits-section" aria-label="Your habits">
+      <h2 class="section-title">Your Habits</h2>
+      <p id="empty-state" class="empty-state hidden">
+        No habits yet. Add one above to start building your streak!
+      </p>
+      <ul id="habit-list" class="habit-list"></ul>
+    </section>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>
