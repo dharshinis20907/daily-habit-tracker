@@ -1,5 +1,5 @@
 const express = require('express');
-const db = require('../db/database');
+const { db } = require('../db/database');
 
 const router = express.Router();
 
@@ -50,23 +50,27 @@ function parseHabitId(rawId) {
 // GET /api/habits -> list all habits with completedToday and streak
 router.get('/habits', async (req, res) => {
   try {
-    const habits = db.prepare('SELECT id, name, created_at FROM habits ORDER BY id ASC').all();
-    const logs = db.prepare('SELECT habit_id, date FROM habit_logs').all();
+    const [habitsResult, logsResult] = await Promise.all([
+      db.execute('SELECT id, name, created_at FROM habits ORDER BY id ASC'),
+      db.execute('SELECT habit_id, date FROM habit_logs'),
+    ]);
 
     // Group completion dates by habit_id for fast lookup
     const logsByHabit = new Map();
-    for (const log of logs) {
-      if (!logsByHabit.has(log.habit_id)) {
-        logsByHabit.set(log.habit_id, new Set());
+    for (const log of logsResult.rows) {
+      const habitId = Number(log.habit_id);
+      if (!logsByHabit.has(habitId)) {
+        logsByHabit.set(habitId, new Set());
       }
-      logsByHabit.get(log.habit_id).add(log.date);
+      logsByHabit.get(habitId).add(log.date);
     }
 
     const today = getDaysAgoString(0);
-    const enrichedHabits = habits.map((habit) => {
-      const dateSet = logsByHabit.get(habit.id) || new Set();
+    const enrichedHabits = habitsResult.rows.map((habit) => {
+      const habitId = Number(habit.id);
+      const dateSet = logsByHabit.get(habitId) || new Set();
       return {
-        id: habit.id,
+        id: habitId,
         name: habit.name,
         created_at: habit.created_at,
         completedToday: dateSet.has(today),
@@ -93,13 +97,21 @@ router.post('/habits', async (req, res) => {
       return res.status(400).json({ error: 'Habit name must be 60 characters or fewer.' });
     }
 
-    const insertResult = db.prepare('INSERT INTO habits (name) VALUES (?)').run(name);
-    const createdHabit = db
-      .prepare('SELECT id, name, created_at FROM habits WHERE id = ?')
-      .get(insertResult.lastInsertRowid);
+    const insertResult = await db.execute({
+      sql: 'INSERT INTO habits (name) VALUES (?)',
+      args: [name],
+    });
+
+    const createdResult = await db.execute({
+      sql: 'SELECT id, name, created_at FROM habits WHERE id = ?',
+      args: [Number(insertResult.lastInsertRowid)],
+    });
+    const createdHabit = createdResult.rows[0];
 
     res.status(201).json({
-      ...createdHabit,
+      id: Number(createdHabit.id),
+      name: createdHabit.name,
+      created_at: createdHabit.created_at,
       completedToday: false,
       streak: 0,
     });
@@ -109,7 +121,7 @@ router.post('/habits', async (req, res) => {
   }
 });
 
-// DELETE /api/habits/:id -> delete a habit and its logs (via CASCADE)
+// DELETE /api/habits/:id -> delete a habit and its logs
 router.delete('/habits/:id', async (req, res) => {
   try {
     const id = parseHabitId(req.params.id);
@@ -117,8 +129,17 @@ router.delete('/habits/:id', async (req, res) => {
       return res.status(400).json({ error: 'Invalid habit ID.' });
     }
 
-    const result = db.prepare('DELETE FROM habits WHERE id = ?').run(id);
-    if (result.changes === 0) {
+    // Remove logs explicitly as well as relying on ON DELETE CASCADE for full libSQL compatibility
+    await db.execute({
+      sql: 'DELETE FROM habit_logs WHERE habit_id = ?',
+      args: [id],
+    });
+    const result = await db.execute({
+      sql: 'DELETE FROM habits WHERE id = ?',
+      args: [id],
+    });
+
+    if (result.rowsAffected === 0) {
       return res.status(404).json({ error: 'Habit not found.' });
     }
 
@@ -137,27 +158,40 @@ router.post('/habits/:id/toggle', async (req, res) => {
       return res.status(400).json({ error: 'Invalid habit ID.' });
     }
 
-    const habit = db.prepare('SELECT id FROM habits WHERE id = ?').get(id);
-    if (!habit) {
+    const habitResult = await db.execute({
+      sql: 'SELECT id FROM habits WHERE id = ?',
+      args: [id],
+    });
+    if (habitResult.rows.length === 0) {
       return res.status(404).json({ error: 'Habit not found.' });
     }
 
     const today = getDaysAgoString(0);
-    const existingLog = db
-      .prepare('SELECT id FROM habit_logs WHERE habit_id = ? AND date = ?')
-      .get(id, today);
+    const existingResult = await db.execute({
+      sql: 'SELECT id FROM habit_logs WHERE habit_id = ? AND date = ?',
+      args: [id, today],
+    });
 
     let completedToday;
-    if (existingLog) {
-      db.prepare('DELETE FROM habit_logs WHERE id = ?').run(existingLog.id);
+    if (existingResult.rows.length > 0) {
+      await db.execute({
+        sql: 'DELETE FROM habit_logs WHERE id = ?',
+        args: [Number(existingResult.rows[0].id)],
+      });
       completedToday = false;
     } else {
-      db.prepare('INSERT INTO habit_logs (habit_id, date) VALUES (?, ?)').run(id, today);
+      await db.execute({
+        sql: 'INSERT INTO habit_logs (habit_id, date) VALUES (?, ?)',
+        args: [id, today],
+      });
       completedToday = true;
     }
 
-    const habitLogs = db.prepare('SELECT date FROM habit_logs WHERE habit_id = ?').all(id);
-    const dateSet = new Set(habitLogs.map((row) => row.date));
+    const habitLogsResult = await db.execute({
+      sql: 'SELECT date FROM habit_logs WHERE habit_id = ?',
+      args: [id],
+    });
+    const dateSet = new Set(habitLogsResult.rows.map((row) => row.date));
 
     res.json({
       id,
@@ -174,23 +208,28 @@ router.post('/habits/:id/toggle', async (req, res) => {
 router.get('/stats', async (req, res) => {
   try {
     const today = getDaysAgoString(0);
-    const totalHabits = db.prepare('SELECT COUNT(*) AS count FROM habits').get().count;
-    const completedToday = db
-      .prepare('SELECT COUNT(*) AS count FROM habit_logs WHERE date = ?')
-      .get(today).count;
+    const startDate = getDaysAgoString(6);
 
+    const [totalResult, todayResult, weekResult] = await Promise.all([
+      db.execute('SELECT COUNT(*) AS count FROM habits'),
+      db.execute({
+        sql: 'SELECT COUNT(*) AS count FROM habit_logs WHERE date = ?',
+        args: [today],
+      }),
+      db.execute({
+        sql: 'SELECT date, COUNT(*) AS completed FROM habit_logs WHERE date >= ? AND date <= ? GROUP BY date',
+        args: [startDate, today],
+      }),
+    ]);
+
+    const totalHabits = Number(totalResult.rows[0]?.count || 0);
+    const completedToday = Number(todayResult.rows[0]?.count || 0);
     const completionRate =
       totalHabits > 0 ? Math.round((completedToday / totalHabits) * 100) : 0;
 
-    // Query completion counts grouped by date for the last 7 days
-    const startDate = getDaysAgoString(6);
-    const rows = db
-      .prepare(
-        'SELECT date, COUNT(*) AS completed FROM habit_logs WHERE date >= ? AND date <= ? GROUP BY date'
-      )
-      .all(startDate, today);
-
-    const countsByDate = new Map(rows.map((row) => [row.date, row.completed]));
+    const countsByDate = new Map(
+      weekResult.rows.map((row) => [row.date, Number(row.completed)])
+    );
     const last7Days = [];
     for (let i = 6; i >= 0; i -= 1) {
       const date = getDaysAgoString(i);

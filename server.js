@@ -3,12 +3,23 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 
-// Initialize SQLite database and tables before handling requests
-require('./db/database');
+const { initDb } = require('./db/database');
 const habitsRouter = require('./routes/habits');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// Lazily initialize database tables once before handling API requests
+let dbInitPromise = null;
+function ensureDbInitialized() {
+  if (!dbInitPromise) {
+    dbInitPromise = initDb().catch((err) => {
+      dbInitPromise = null;
+      throw err;
+    });
+  }
+  return dbInitPromise;
+}
 
 // Enable CORS and JSON body parsing
 app.use(cors());
@@ -16,6 +27,16 @@ app.use(express.json());
 
 // Serve static frontend files from /public
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Ensure tables exist before executing any API route
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureDbInitialized();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 // Mount all habit and stats API endpoints under /api
 app.use('/api', habitsRouter);
@@ -34,6 +55,11 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Internal server error.' });
 });
 
-app.listen(PORT, () => {
-  console.log(`Daily Habit Tracker running at http://localhost:${PORT}`);
-});
+// Start local HTTP server when not running on Vercel serverless
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`Daily Habit Tracker running at http://localhost:${PORT}`);
+  });
+}
+
+module.exports = app;
